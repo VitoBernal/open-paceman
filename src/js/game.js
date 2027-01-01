@@ -180,6 +180,13 @@ function targetDistance( grid, target ) {
   };
 }
 
+function nextCell( actor, dir, width ) {
+  const d = DIRS[ dir ];
+  const next = { x: actor.x + d.x, y: actor.y + d.y };
+  wrapTunnel( next, width );
+  return next;
+}
+
 function decideGhost( game, g ) {
   const grid = game.grid;
   const width = grid[ 0 ].length;
@@ -189,14 +196,22 @@ function decideGhost( game, g ) {
   );
   // Sin salida (callejon): permitir el giro de 180.
   const choices = options.length ? options : [ '' + OPPOSITE[ g.dir ] ];
+  const occupied = new Set(
+    game.ghosts
+      .filter( ( o ) => o !== g )
+      .map( ( o ) => Math.round( o.x ) + ',' + Math.round( o.y ) )
+  );
+  const free = choices.filter( ( dir ) => {
+    const next = nextCell( g, dir, width );
+    return !occupied.has( Math.round( next.x ) + ',' + Math.round( next.y ) );
+  } );
+  const pool = free.length ? free : choices;
   const dist = targetDistance( grid, ghostTarget( game, g ) );
 
-  let best = choices[ 0 ];
+  let best = pool[ 0 ];
   let bestDist = Infinity;
-  for ( const dir of choices ) {
-    const d = DIRS[ dir ];
-    const next = { x: g.x + d.x, y: g.y + d.y };
-    wrapTunnel( next, width );
+  for ( const dir of pool ) {
+    const next = nextCell( g, dir, width );
     const value = dist( next.x, next.y );
     if ( value < bestDist ) {
       bestDist = value;
