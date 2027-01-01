@@ -110,35 +110,100 @@ function movePacman( game ) {
   wrapTunnel( p, width );
 }
 
+// Objetivo de cada personalidad, siempre una celda entera.
+function ghostTarget( game, g ) {
+  const p = game.pacman;
+  const px = Math.round( p.x );
+  const py = Math.round( p.y );
+  const d = DIRS[ p.dir ] || { x: 0, y: 0 };
+
+  // Dentro de la pen todos apuntan a la salida para cruzar la puerta sin temporizador.
+  if ( g.y >= 12 && g.y <= 15 && g.x >= 11 && g.x <= 16 ) {
+    return { x: g.x <= 13 ? 13 : 14, y: 11 };
+  }
+
+  if ( g.kind === 'pinky' ) {
+    return { x: px + d.x * 4, y: py + d.y * 4 };
+  }
+  if ( g.kind === 'inky' ) {
+    const blinky = game.ghosts[ 0 ];
+    const bx = Math.round( blinky.x );
+    const by = Math.round( blinky.y );
+    const aheadX = px + d.x * 2;
+    const aheadY = py + d.y * 2;
+    return { x: 2 * aheadX - bx, y: 2 * aheadY - by };
+  }
+  if ( g.kind === 'clyde' ) {
+    const dist = Math.abs( px - g.x ) + Math.abs( py - g.y );
+    return dist >= 8 ? { x: px, y: py } : { x: 1, y: 29 };
+  }
+  return { x: px, y: py };
+}
+
+// BFS desde la celda objetivo para fantasmas, con salto de tunel.
+// Devuelve una funcion de distancia que cae a Manhattan si una celda no tiene ruta.
+function targetDistance( grid, target ) {
+  const H = grid.length;
+  const W = grid[ 0 ].length;
+  const { x: tx, y: ty } = target;
+  const validTarget = tx >= 0 && tx < W && ty >= 0 && ty < H &&
+    !isWall( grid, tx, ty, 'ghost' );
+  const distances = [];
+
+  if ( validTarget ) {
+    for ( let y = 0; y < H; y++ ) distances.push( new Array( W ).fill( Infinity ) );
+    distances[ ty ][ tx ] = 0;
+    const queue = [ { x: tx, y: ty } ];
+    for ( let head = 0; head < queue.length; head++ ) {
+      const cur = queue[ head ];
+      const nextDist = distances[ cur.y ][ cur.x ] + 1;
+      for ( const dir of Object.keys( DIRS ) ) {
+        const d = DIRS[ dir ];
+        let nx = cur.x + d.x;
+        const ny = cur.y + d.y;
+        if ( ny === TUNNEL_ROW ) {
+          if ( nx < 0 ) nx = W - 1;
+          else if ( nx >= W ) nx = 0;
+        }
+        if ( isWall( grid, nx, ny, 'ghost' ) ) continue;
+        if ( distances[ ny ][ nx ] !== Infinity ) continue;
+        distances[ ny ][ nx ] = nextDist;
+        queue.push( { x: nx, y: ny } );
+      }
+    }
+  }
+
+  return ( x, y ) => {
+    const d = distances[ y ] && distances[ y ][ x ];
+    if ( d !== undefined && d !== Infinity ) return d;
+    return Math.abs( x - tx ) + Math.abs( y - ty );
+  };
+}
+
 function decideGhost( game, g ) {
   const grid = game.grid;
-  const p = game.pacman;
+  const width = grid[ 0 ].length;
 
   const options = Object.keys( DIRS ).filter(
     ( dir ) => dir !== OPPOSITE[ g.dir ] && canMove( grid, g.x, g.y, dir, 'ghost' )
   );
   // Sin salida (callejon): permitir el giro de 180.
   const choices = options.length ? options : [ '' + OPPOSITE[ g.dir ] ];
+  const dist = targetDistance( grid, ghostTarget( game, g ) );
 
-  if ( g.kind === 'hunter' ) {
-    const px = Math.round( p.x );
-    const py = Math.round( p.y );
-    let best = choices[ 0 ];
-    let bestDist = Infinity;
-    for ( const dir of choices ) {
-      const d = DIRS[ dir ];
-      const nx = g.x + d.x;
-      const ny = g.y + d.y;
-      const dist = Math.abs( nx - px ) + Math.abs( ny - py );
-      if ( dist < bestDist ) {
-        bestDist = dist;
-        best = dir;
-      }
+  let best = choices[ 0 ];
+  let bestDist = Infinity;
+  for ( const dir of choices ) {
+    const d = DIRS[ dir ];
+    const next = { x: g.x + d.x, y: g.y + d.y };
+    wrapTunnel( next, width );
+    const value = dist( next.x, next.y );
+    if ( value < bestDist ) {
+      bestDist = value;
+      best = dir;
     }
-    g.dir = best;
-  } else {
-    g.dir = choices[ Math.floor( Math.random() * choices.length ) ];
   }
+  g.dir = best;
 }
 
 function moveGhost( game, g ) {
