@@ -12,6 +12,11 @@ const OPPOSITE = { left: 'right', right: 'left', up: 'down', down: 'up' };
 
 const PACMAN_SPEED = 0.125; // 1/8 celda/frame -> alinea cada 8 frames
 const GHOST_SPEED = 0.1;    // 1/10 celda/frame
+const FRIGHTENED_SPEED = 0.05; // 1/20 celda/frame -> alinea cada 20 frames
+const FRIGHTENED_FRAMES = 300;
+const BLINK_FRAMES = 60;
+const POWER_SCORE = 50;
+const GHOST_SCORES = [ 200, 400, 800, 1600 ];
 
 // Crea una partida nueva. Copia MAZE (pristino) a game.grid para poder comer
 // dots sin destruir el original, y reiniciar.
@@ -21,13 +26,15 @@ function createGame() {
   grid[ PACMAN_START.y ][ PACMAN_START.x ] = 0;
 
   let dots = 0;
-  for ( const row of grid ) for ( const v of row ) if ( v === 2 ) dots++;
+  for ( const row of grid ) for ( const v of row ) if ( v === 2 || v === 4 ) dots++;
 
   return {
     state: 'start',
     score: 0,
     lives: 3,
     dotsRemaining: dots,
+    frightenedFrames: 0,
+    ghostCombo: 0,
     grid,
     pacman: {
       x: PACMAN_START.x,
@@ -94,11 +101,18 @@ function movePacman( game ) {
       p.dir = p.nextDir;
       p.nextDir = null;
     }
-    // Comer dot.
-    if ( grid[ p.y ][ p.x ] === 2 ) {
+    // Comer dot o power pellet.
+    const tile = grid[ p.y ][ p.x ];
+    if ( tile === 2 ) {
       grid[ p.y ][ p.x ] = 0;
       game.score += 10;
       game.dotsRemaining--;
+    } else if ( tile === 4 ) {
+      grid[ p.y ][ p.x ] = 0;
+      game.score += POWER_SCORE;
+      game.dotsRemaining--;
+      game.frightenedFrames = FRIGHTENED_FRAMES;
+      game.ghostCombo = 0;
     }
     // Si no puede seguir, se detiene en la celda.
     if ( !canMove( grid, p.x, p.y, p.dir, 'pacman' ) ) return;
@@ -110,6 +124,10 @@ function movePacman( game ) {
   wrapTunnel( p, width );
 }
 
+function inPen( g ) {
+  return g.y >= 12 && g.y <= 15 && g.x >= 11 && g.x <= 16;
+}
+
 // Objetivo de cada personalidad, siempre una celda entera.
 function ghostTarget( game, g ) {
   const p = game.pacman;
@@ -118,7 +136,7 @@ function ghostTarget( game, g ) {
   const d = DIRS[ p.dir ] || { x: 0, y: 0 };
 
   // Dentro de la pen todos apuntan a la salida para cruzar la puerta sin temporizador.
-  if ( g.y >= 12 && g.y <= 15 && g.x >= 11 && g.x <= 16 ) {
+  if ( inPen( g ) ) {
     return { x: g.x <= 13 ? 13 : 14, y: 11 };
   }
 
@@ -206,14 +224,18 @@ function decideGhost( game, g ) {
     return !occupied.has( Math.round( next.x ) + ',' + Math.round( next.y ) );
   } );
   const pool = free.length ? free : choices;
-  const dist = targetDistance( grid, ghostTarget( game, g ) );
+  const flee = game.frightenedFrames > 0 && !inPen( g );
+  const target = flee
+    ? { x: Math.round( game.pacman.x ), y: Math.round( game.pacman.y ) }
+    : ghostTarget( game, g );
+  const dist = targetDistance( grid, target );
 
   let best = pool[ 0 ];
-  let bestDist = Infinity;
+  let bestDist = flee ? -Infinity : Infinity;
   for ( const dir of pool ) {
     const next = nextCell( g, dir, width );
     const value = dist( next.x, next.y );
-    if ( value < bestDist ) {
+    if ( flee ? value > bestDist : value < bestDist ) {
       bestDist = value;
       best = dir;
     }
@@ -224,6 +246,7 @@ function decideGhost( game, g ) {
 function moveGhost( game, g ) {
   const grid = game.grid;
   const width = grid[ 0 ].length;
+  g.speed = game.frightenedFrames > 0 ? FRIGHTENED_SPEED : GHOST_SPEED;
 
   if ( aligned( g.x ) && aligned( g.y ) ) {
     g.x = Math.round( g.x );
@@ -244,6 +267,8 @@ function resetPositions( game ) {
   p.y = PACMAN_START.y;
   p.dir = 'left';
   p.nextDir = null;
+  game.frightenedFrames = 0;
+  game.ghostCombo = 0;
   game.ghosts.forEach( ( g, i ) => {
     g.x = GHOST_STARTS[ i ].x;
     g.y = GHOST_STARTS[ i ].y;
@@ -255,20 +280,36 @@ function collides( a, b ) {
   return Math.abs( a.x - b.x ) < 0.5 && Math.abs( a.y - b.y ) < 0.5;
 }
 
+function eatGhost( game, g, i ) {
+  game.score += GHOST_SCORES[ Math.min( game.ghostCombo, GHOST_SCORES.length - 1 ) ];
+  game.ghostCombo++;
+  g.x = GHOST_STARTS[ i ].x;
+  g.y = GHOST_STARTS[ i ].y;
+  g.dir = 'up';
+}
+
 function update( game ) {
+  if ( game.frightenedFrames > 0 ) {
+    game.frightenedFrames--;
+    if ( game.frightenedFrames === 0 ) game.ghostCombo = 0;
+  }
   movePacman( game );
   game.ghosts.forEach( ( g ) => moveGhost( game, g ) );
 
-  for ( const g of game.ghosts ) {
-    if ( collides( game.pacman, g ) ) {
-      game.lives--;
-      if ( game.lives <= 0 ) {
-        game.state = 'lost';
-        return;
-      }
-      resetPositions( game );
-      break;
+  for ( let i = 0; i < game.ghosts.length; i++ ) {
+    const g = game.ghosts[ i ];
+    if ( !collides( game.pacman, g ) ) continue;
+    if ( game.frightenedFrames > 0 ) {
+      eatGhost( game, g, i );
+      continue;
     }
+    game.lives--;
+    if ( game.lives <= 0 ) {
+      game.state = 'lost';
+      return;
+    }
+    resetPositions( game );
+    break;
   }
 
   if ( game.dotsRemaining <= 0 ) game.state = 'won';
@@ -277,3 +318,4 @@ function update( game ) {
 window.createGame = createGame;
 window.update = update;
 window.DIRS = DIRS;
+window.BLINK_FRAMES = BLINK_FRAMES;
